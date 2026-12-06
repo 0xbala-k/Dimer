@@ -38,7 +38,7 @@ console.log(`split: ${split}\n`)
 console.log('setup'.padEnd(20) + 'n'.padStart(4) + 'kcal err'.padStart(10) + 'kcal ≤20%'.padStart(11) + 'kcal bias'.padStart(11) + 'grams err'.padStart(11) + 'grams bias'.padStart(12) + 'grams ≤25%'.padStart(12) + 'P/C/F err g'.padStart(15) + 'top value'.padStart(12) + 'fail'.padStart(6))
 for (const arg of rest) {
   const [setup, cal] = arg.split('@')
-  const defaultCal = setup === 'named' ? PORTION_CALIBRATION.withDishName : PORTION_CALIBRATION.photoOnly
+  const defaultCal = setup.split('.')[0] === 'named' ? PORTION_CALIBRATION.withDishName : PORTION_CALIBRATION.photoOnly
   const rows = predictions(setup, split, cal ? Number(cal) : defaultCal)
   const ok = rows.filter((x) => x.p)
   const kErr = ok.map(({ d, p }) => (p.calories - d.calories) / d.calories)
