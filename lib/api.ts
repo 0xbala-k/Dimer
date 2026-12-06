@@ -4,12 +4,13 @@ import type { FoodResult, RestaurantResult } from './types'
 /**
  * Analyzes a meal. Text: `data` is the description. Photo: `data` is one
  * base64 JPEG (the original request shape), or `images` holds 2–4 base64
- * JPEGs of the same meal, analyzed together into one entry.
+ * JPEGs of the same meal, analyzed together into one entry. `dishName` is the
+ * user's short name for a photographed dish ("chicken curry and rice").
  */
 export async function analyzeFood(params:
   | { mode: 'text'; data: string; description?: string }
-  | { mode: 'photo'; data: string; description?: string }
-  | { mode: 'photo'; images: string[]; description?: string }
+  | { mode: 'photo'; data: string; description?: string; dishName?: string }
+  | { mode: 'photo'; images: string[]; description?: string; dishName?: string }
 ): Promise<FoodResult> {
   const payload = 'images' in params
     ? params.images.length === 1 ? { data: params.images[0] } : { images: params.images }
@@ -19,6 +20,7 @@ export async function analyzeFood(params:
       mode: params.mode,
       ...payload,
       ...(params.description ? { description: params.description } : {}),
+      ...('dishName' in params && params.dishName ? { dishName: params.dishName } : {}),
     },
   })
   if (error) throw error

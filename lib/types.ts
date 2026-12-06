@@ -1,5 +1,9 @@
 export interface Ingredient {
   name: string
+  /** Estimated weight as served; set on photo results. */
+  grams?: number
+  /** 'assumed': not seen directly, e.g. dressing or butter the model added. */
+  visibility?: 'visible' | 'assumed'
   calories: number
   protein: number
   carbs: number
@@ -14,6 +18,8 @@ export interface FoodResult {
   carbs: number
   fats: number
   fiber: number
+  /** Total weight of the items, on photo results. */
+  grams?: number
   ingredients: Ingredient[]
   source: 'claude' | 'openfoodfacts' | 'spoonacular'
   confidence?: 'high' | 'medium' | 'low'
