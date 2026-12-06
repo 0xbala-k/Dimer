@@ -11,6 +11,7 @@ import { localDateString } from '../lib/date'
 import { roundNutrition } from '../lib/nutrition'
 import { saveErrorMessage } from '../lib/saveError'
 import type { MealValues } from '../lib/savedMeals'
+import { itemsFromResult, itemValues, setItemCalories, setItemGrams, sumItems, type EditableItem } from '../lib/mealItems'
 
 // Exported for unit testing
 export function scaleByServing(
@@ -60,17 +61,34 @@ export function ConfirmFoodCard({ result, inputMethod, onSaved, onRetake, onSave
       fiber: result.fiber,
     }),
   }))
+  // Photo results come itemized with weights: those items are edited one by
+  // one and the totals follow them. Other results have no items to edit.
+  const [items, setItems] = useState<EditableItem[] | null>(() => itemsFromResult(result))
   const [saving, setSaving] = useState(false)
   const [mealState, setMealState] = useState<'idle' | 'saving' | 'saved'>('idle')
+
+  const totals = items ? sumItems(items) : null
+  /** What gets saved: the item totals when there are items, else the edited fields. */
+  const current: EditableFields = totals
+    ? { name: fields.name, calories: totals.calories, protein: totals.protein, carbs: totals.carbs, fats: totals.fats, fiber: totals.fiber }
+    : fields
+  /** The result as returned, plus the items as the user left them (kept for checking estimates later). */
+  const raw = (items
+    ? { ...result, edited_ingredients: items.map(itemValues) }
+    : result) as unknown as Record<string, unknown>
+
+  function editItem(index: number, change: (item: EditableItem) => EditableItem) {
+    setItems((list) => list && list.map((item, i) => (i === index ? change(item) : item)))
+  }
 
   async function handleSaveMeal() {
     if (!onSaveMeal) return
     setMealState('saving')
     try {
       await onSaveMeal(
-        { ...fields, name: fields.name.trim() || result.name },
+        { ...current, name: current.name.trim() || result.name },
         inputMethod,
-        result as unknown as Record<string, unknown>,
+        raw,
       )
       haptics.notification(NotificationFeedbackType.Success)
       setMealState('saved')
@@ -94,7 +112,7 @@ export function ConfirmFoodCard({ result, inputMethod, onSaved, onRetake, onSave
       const today = localDateString()
       // food_logs.user_id references users(id): make sure that row exists.
       const userId = await ensureUserRow()
-      const values = roundNutrition(fields)
+      const values = roundNutrition(current)
       const { error } = await supabase.from('food_logs').insert({
         user_id: userId,
         date: today,
@@ -105,7 +123,7 @@ export function ConfirmFoodCard({ result, inputMethod, onSaved, onRetake, onSave
         carbs: values.carbs,
         fats: values.fats,
         fiber: values.fiber,
-        raw_response: result as unknown as Record<string, unknown>,
+        raw_response: raw,
       })
       if (error) throw error
 
@@ -137,14 +155,18 @@ export function ConfirmFoodCard({ result, inputMethod, onSaved, onRetake, onSave
           placeholderTextColor={colors.textDim}
         />
         <View style={s.kcalRow}>
-          <TextInput
-            style={s.kcalInput}
-            value={String(fields.calories)}
-            keyboardType="numeric"
-            onChangeText={(v) => setFields(f => ({ ...f, calories: Number(v) || 0 }))}
-            placeholderTextColor={colors.textDim}
-          />
-          <Text style={s.kcalUnit}>kcal</Text>
+          {totals ? (
+            <Text style={s.kcalInput} accessibilityLabel={`${totals.calories} kcal total`}>{totals.calories}</Text>
+          ) : (
+            <TextInput
+              style={s.kcalInput}
+              value={String(fields.calories)}
+              keyboardType="numeric"
+              onChangeText={(v) => setFields(f => ({ ...f, calories: Number(v) || 0 }))}
+              placeholderTextColor={colors.textDim}
+            />
+          )}
+          <Text style={s.kcalUnit}>kcal{totals ? ` · ${totals.grams} g` : ''}</Text>
         </View>
         <Text style={s.sourceBadge}>{result.source.toUpperCase()} · {(result.confidence ?? 'unknown').toUpperCase()} CONFIDENCE</Text>
       </GlassCard>
@@ -155,20 +177,66 @@ export function ConfirmFoodCard({ result, inputMethod, onSaved, onRetake, onSave
           {MACRO_ITEMS.map(({ key, label, color }) => (
             <View key={key} style={s.macroItem}>
               <Text style={s.macroLabel}>{label}</Text>
-              <TextInput
-                style={[s.macroValue, { color }]}
-                value={String(fields[key])}
-                keyboardType="decimal-pad"
-                onChangeText={(v) => setFields(f => ({ ...f, [key]: Number(v) || 0 }))}
-                placeholderTextColor={colors.textDim}
-              />
+              {totals ? (
+                <Text style={[s.macroValue, { color }]}>{current[key]}</Text>
+              ) : (
+                <TextInput
+                  style={[s.macroValue, { color }]}
+                  value={String(fields[key])}
+                  keyboardType="decimal-pad"
+                  onChangeText={(v) => setFields(f => ({ ...f, [key]: Number(v) || 0 }))}
+                  placeholderTextColor={colors.textDim}
+                />
+              )}
               <Text style={s.macroUnit}>g</Text>
             </View>
           ))}
         </View>
       </GlassCard>
 
-      {/* Serving size */}
+      {items ? (
+        <GlassCard>
+          <Text style={s.servingLabel}>ITEMS · EDIT GRAMS OR KCAL</Text>
+          {items.map((item, i) => {
+            const v = itemValues(item)
+            return (
+              <View key={i} style={s.itemRow}>
+                <View style={s.itemNameCol}>
+                  <Text style={s.itemName} numberOfLines={2}>{item.name}</Text>
+                  {item.visibility === 'assumed' && <Text style={s.itemTag}>assumed, not visible</Text>}
+                </View>
+                <View style={s.itemField}>
+                  <TextInput
+                    style={s.itemInput}
+                    value={v.grams ? String(v.grams) : ''}
+                    placeholder="0"
+                    keyboardType="number-pad"
+                    selectTextOnFocus
+                    onChangeText={(t) => editItem(i, (it) => setItemGrams(it, Number(t.replace(/[^0-9]/g, '')) || 0))}
+                    placeholderTextColor={colors.textDim}
+                    accessibilityLabel={`${item.name} grams`}
+                  />
+                  <Text style={s.itemUnit}>g</Text>
+                </View>
+                <View style={s.itemField}>
+                  <TextInput
+                    style={[s.itemInput, { color: colors.primary }, !v.grams && s.disabledInput]}
+                    value={v.grams ? String(v.calories) : '0'}
+                    keyboardType="number-pad"
+                    selectTextOnFocus
+                    editable={v.grams > 0}
+                    onChangeText={(t) => editItem(i, (it) => setItemCalories(it, Number(t.replace(/[^0-9]/g, '')) || 0))}
+                    placeholderTextColor={colors.textDim}
+                    accessibilityLabel={`${item.name} calories`}
+                  />
+                  <Text style={s.itemUnit}>kcal</Text>
+                </View>
+              </View>
+            )
+          })}
+        </GlassCard>
+      ) : (
+      /* Serving size */
       <GlassCard>
         <View style={s.servingRow}>
           <View>
@@ -188,6 +256,7 @@ export function ConfirmFoodCard({ result, inputMethod, onSaved, onRetake, onSave
           </View>
         </View>
       </GlassCard>
+      )}
 
       {result.notes && (
         <GlassCard style={s.noteCard}>
@@ -243,6 +312,15 @@ const s = StyleSheet.create({
   servingButtons: { flexDirection: 'row', gap: 6 },
   servingBtn: { width: 36, height: 36, borderRadius: radii.sm, backgroundColor: `${colors.primary}10`, borderWidth: 1, borderColor: colors.cardBorder, alignItems: 'center', justifyContent: 'center' },
   servingBtnText: { fontFamily: fonts.mono, fontSize: 11, color: colors.primary },
+  itemRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8, borderTopWidth: 1, borderTopColor: colors.cardBorder, marginTop: 4 },
+  itemNameCol: { flex: 1, minWidth: 0, gap: 2 },
+  itemName: { fontFamily: fonts.body, fontSize: 13, color: colors.text },
+  itemTag: { fontFamily: fonts.label, fontSize: 9, color: colors.textDim, letterSpacing: 0.5 },
+  itemField: { flexDirection: 'row', alignItems: 'center', gap: 3, flexShrink: 0 },
+  // Fixed width: on web a TextInput otherwise takes the browser's default input width.
+  itemInput: { fontFamily: fonts.mono, fontSize: 15, color: colors.text, width: 58, textAlign: 'right', paddingVertical: 6, paddingHorizontal: 6, borderRadius: radii.sm, backgroundColor: `${colors.primary}08`, borderWidth: 1, borderColor: colors.cardBorder },
+  itemUnit: { fontFamily: fonts.label, fontSize: 10, color: colors.textDim, width: 26 },
+  disabledInput: { opacity: 0.4 },
   noteCard: { backgroundColor: `${colors.carbs}08`, borderColor: `${colors.carbs}15` },
   noteText: { fontFamily: fonts.body, fontSize: 11, color: colors.carbs, lineHeight: 16 },
   actions: { flexDirection: 'row', gap: 8, marginTop: 4 },

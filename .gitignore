@@ -13,3 +13,5 @@ android/
 
 expo-env.d.ts
 # @end expo-cli
+# food photo eval: downloaded images and run results
+scripts/eval/food-photo/.data/

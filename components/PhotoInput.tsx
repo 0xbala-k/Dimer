@@ -6,7 +6,7 @@ import { showAlert } from '../lib/alert'
 import { analyzeFood } from '../lib/api'
 import { prepareSinglePhoto, prepareMealImage } from '../lib/photoPrep'
 import { canPasteImages, readClipboardImages, onPasteImages, releaseImageUri } from '../lib/clipboardImages'
-import { MAX_IMAGES } from '../supabase/functions/food-analyze/logic'
+import { MAX_IMAGES, MAX_DISH_NAME } from '../supabase/functions/food-analyze/logic'
 import { colors, fonts, radii } from '../lib/theme'
 import type { FoodResult } from '../lib/types'
 
@@ -26,7 +26,7 @@ const newId = () => `p${++nextId}`
 
 export function PhotoInput({ onResult }: Props) {
   const [loading, setLoading] = useState(false)
-  const [description, setDescription] = useState('')
+  const [dishName, setDishName] = useState('')
   const [photos, setPhotos] = useState<Picked[]>([])
   const photosRef = useRef(photos)
   photosRef.current = photos
@@ -93,7 +93,7 @@ export function PhotoInput({ onResult }: Props) {
       const images = photos.length === 1
         ? [await prepareSinglePhoto(photos[0].uri)]
         : await Promise.all(photos.map((p) => prepareMealImage(p.uri, p.width, p.height)))
-      const food = await analyzeFood({ mode: 'photo', images, description: description.trim() || undefined })
+      const food = await analyzeFood({ mode: 'photo', images, dishName: dishName.trim() || undefined })
       onResult(food)
     } catch (e) {
       console.error('[PhotoInput] analyze failed:', e)
@@ -146,16 +146,18 @@ export function PhotoInput({ onResult }: Props) {
         </View>
       )}
 
+      {/* A short name ("chicken curry and rice") helps identify the items and typical portions. */}
       <TextInput
         style={s.descInput}
-        value={description}
-        onChangeText={setDescription}
-        placeholder={'Optional: describe the food, e.g. "grilled chicken, extra rice"'}
+        value={dishName}
+        onChangeText={setDishName}
+        placeholder={'Dish name (optional), e.g. "chicken curry and rice"'}
         placeholderTextColor={colors.textDim}
-        maxLength={500}
+        maxLength={MAX_DISH_NAME}
         editable={!loading}
         returnKeyType="done"
-        accessibilityLabel="Optional food description"
+        autoCapitalize="none"
+        accessibilityLabel="Dish name, optional"
       />
 
       <View style={s.actions}>

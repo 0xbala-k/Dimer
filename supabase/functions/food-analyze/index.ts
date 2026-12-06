@@ -1,6 +1,6 @@
 // supabase/functions/food-analyze/index.ts
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
-import { parseAnalyzeInput, buildPhotoContent } from './logic.ts'
+import { parseAnalyzeInput, buildPhotoRequest, photoResultFromModel, portionCalibration } from './logic.ts'
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -8,6 +8,7 @@ const CORS = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 }
 
+// Text entry only; photos use PHOTO_SYSTEM in logic.ts.
 const SYSTEM = `You are a nutrition analysis assistant. Return ONLY valid JSON, no markdown.
 
 Schema:
@@ -30,6 +31,9 @@ Rules:
 - If unrecognizable, return { "error": "unrecognized" }.
 - Never refuse. Always estimate. Mark confidence low if uncertain.`
 
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { ...CORS, 'Content-Type': 'application/json' } })
+
 serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS })
 
@@ -44,14 +48,36 @@ serve(async (req) => {
 
     const anthropicKey = Deno.env.get('ANTHROPIC_API_KEY') ?? ''
 
-    // description is user-controlled text: buildPhotoContent keeps it inside
-    // the user turn, never the system prompt.
-    const messages = input.mode === 'photo'
-      ? [{ role: 'user', content: buildPhotoContent(input.images, input.description) }]
-      : [{ role: 'user', content: `Analyze this food and return JSON: ${input.text}` }]
-    // A multi-image meal (e.g. a bowl with several modifiers) has a longer
-    // ingredient list; give it room so the JSON isn't cut off.
-    const maxTokens = input.images.length > 1 ? 1024 : 512
+    if (input.mode === 'photo') {
+      // dishName and description are user text: buildPhotoRequest keeps them
+      // inside the user turn, never the system prompt.
+      const photoRes = await fetch('https://api.anthropic.com/v1/messages', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': anthropicKey,
+          'anthropic-version': '2023-06-01',
+          // If a safety classifier declines, the API retries on a fallback model.
+          'anthropic-beta': 'server-side-fallback-2026-07-01',
+        },
+        body: JSON.stringify({
+          ...buildPhotoRequest(input.images, { dishName: input.dishName, description: input.description }),
+          fallbacks: 'default',
+        }),
+      })
+      const photoJson = await photoRes.json()
+      if (!photoRes.ok || photoJson.stop_reason !== 'end_turn') {
+        console.error('[food-analyze] photo request failed', photoRes.status, photoJson.stop_reason, JSON.stringify(photoJson.error ?? {}))
+        return json({ error: 'analysis_failed' }, 502)
+      }
+      const text = (photoJson.content ?? []).find((b: { type: string }) => b.type === 'text')?.text ?? ''
+      const result = photoResultFromModel(JSON.parse(text), portionCalibration(input.dishName))
+      if (result.ingredients.length === 0) return json({ error: 'unrecognized' }, 422)
+      return json(result)
+    }
+
+    const messages = [{ role: 'user', content: `Analyze this food and return JSON: ${input.text}` }]
+    const maxTokens = 512
 
     const claudeRes = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
