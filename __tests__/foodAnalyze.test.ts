@@ -9,7 +9,6 @@ import {
   PHOTO_SCHEMA,
   MAX_IMAGES,
   MAX_DISH_NAME,
-  cleanQuestion,
   type ModelItem,
 } from '../supabase/functions/food-analyze/logic'
 
@@ -169,44 +168,5 @@ describe('portionCalibration', () => {
     expect(portionCalibration('ramen')).toBe(PORTION_CALIBRATION.withDishName)
     expect(portionCalibration(undefined)).toBe(PORTION_CALIBRATION.photoOnly)
     expect(portionCalibration('  ')).toBe(PORTION_CALIBRATION.photoOnly)
-  })
-})
-
-describe('follow-up question', () => {
-  const q = { item: 1, text: 'Is there rice under the curry?', answers: [{ label: 'No', grams: 0 }, { label: 'Yes, a full serving', grams: 160 }], likely_answer: 1 }
-
-  it('is part of the enforced schema, and may be null', () => {
-    expect(PHOTO_SCHEMA.required).toContain('question')
-    expect(PHOTO_SCHEMA.properties.question.anyOf[0]).toEqual({ type: 'null' })
-  })
-
-  it('keeps a usable question, calibrating answer weights like items', () => {
-    expect(cleanQuestion(q, 2, 0.95)).toEqual({
-      item: 1, text: 'Is there rice under the curry?', answers: [{ label: 'No', grams: 0 }, { label: 'Yes, a full serving', grams: 152 }], likely: 1,
-    })
-  })
-
-  it.each([
-    ['no question', null],
-    ['an item that does not exist', { ...q, item: 2 }],
-    ['a non-integer item', { ...q, item: 0.5 }],
-    ['empty text', { ...q, text: '  ' }],
-    ['one answer', { ...q, answers: [q.answers[0]] }],
-    ['five answers', { ...q, answers: [1, 2, 3, 4, 5].map((g) => ({ label: `${g}`, grams: g })) }],
-  ])('drops %s', (_label, question) => {
-    expect(cleanQuestion(question as never, 2, 1)).toBeUndefined()
-  })
-
-  it('drops unusable answers and falls back to the first as likely', () => {
-    const r = cleanQuestion({ ...q, answers: [...q.answers, { label: 'x', grams: -5 }, { label: '', grams: 10 }], likely_answer: 7 }, 2, 1)
-    expect(r?.answers).toHaveLength(2)
-    expect(r?.likely).toBe(0)
-  })
-
-  it('comes through on the photo result', () => {
-    const item = { name: 'rice', grams: 100, kcal_per_100g: 130, protein_per_100g: 2.7, carbs_per_100g: 28, fat_per_100g: 0.3, fiber_per_100g: 0.4, visibility: 'visible' as const }
-    const r = photoResultFromModel({ name: 'curry', items: [item, item], confidence: 'medium', notes: '', question: q }, 1)
-    expect(r.question?.text).toBe('Is there rice under the curry?')
-    expect(photoResultFromModel({ name: 'curry', items: [item], confidence: 'medium', notes: '', question: null }, 1).question).toBeUndefined()
   })
 })

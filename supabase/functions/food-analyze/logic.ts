@@ -87,15 +87,13 @@ Estimate each item's weight in grams, as served:
 
 Give one weight per item, your single best estimate in whole grams. For each item also give nutrition per 100 g as served (cooked values for cooked food), from standard references such as USDA, with kcal consistent with the macros (protein 4, carbs 4, fat 9 kcal/g).
 
-Follow-up question: most meals need none, so set "question" to null. Ask one only when a single item's weight depends on something the photos can't show, such as food hidden under other food, how much sauce pooled underneath, or how much of a mixed dish is rice. Make it a factual question the person can answer from knowing their meal ("Is there rice under the curry?", "How many spoonfuls of dressing?"), never "how big was it". Give 2-4 short answers; for each, the weight in grams of that one item if that answer is true. The item's "grams" stays your best estimate, and "likely_answer" is the answer you think most likely.
-
 If the photos show no food, return an empty items list and say so in notes.`
 
 const num = { type: 'number' } as const
 export const PHOTO_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['name', 'items', 'confidence', 'notes', 'question'],
+  required: ['name', 'items', 'confidence', 'notes'],
   properties: {
     name: { type: 'string', description: "short dish name; the user's name when they gave one" },
     items: {
@@ -119,31 +117,6 @@ export const PHOTO_SCHEMA = {
     },
     confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
     notes: { type: 'string', description: 'one short sentence on the main uncertainty, e.g. hidden oil or portion depth' },
-    question: {
-      anyOf: [
-        { type: 'null' },
-        {
-          type: 'object',
-          additionalProperties: false,
-          required: ['item', 'text', 'answers', 'likely_answer'],
-          properties: {
-            item: { type: 'integer', description: 'index of the item in items that the answer changes' },
-            text: { type: 'string', description: 'one factual question about the meal' },
-            answers: {
-              type: 'array',
-              description: '2-4 answers',
-              items: {
-                type: 'object',
-                additionalProperties: false,
-                required: ['label', 'grams'],
-                properties: { label: { type: 'string' }, grams: { type: 'number', description: "that item's weight if this answer is true" } },
-              },
-            },
-            likely_answer: { type: 'integer', description: 'index of the most likely answer' },
-          },
-        },
-      ],
-    },
   },
 } as const
 
@@ -248,40 +221,8 @@ export function sanePer100(i: ModelItem) {
  * app shows. Grams are calibrated, then every total is summed in code from the
  * items, so the card's numbers always add up and the model never picks a total.
  */
-export interface ModelQuestion {
-  item: number
-  text: string
-  answers: { label: string; grams: number }[]
-  likely_answer: number
-}
-
-/** A follow-up question the app can show: one item, 2-4 answers, each with that item's grams. */
-export interface PhotoQuestion {
-  item: number
-  text: string
-  answers: { label: string; grams: number }[]
-  likely: number
-}
-
-/**
- * Keeps the model's question only when it is usable: a real item, a question
- * text, 2-4 labelled answers with sane weights. Answer weights get the same
- * calibration as the items, so picking an answer matches the item's scale.
- */
-export function cleanQuestion(q: ModelQuestion | null | undefined, itemCount: number, calibration: number): PhotoQuestion | undefined {
-  if (!q || typeof q !== 'object') return undefined
-  if (!Number.isInteger(q.item) || q.item < 0 || q.item >= itemCount) return undefined
-  const text = String(q.text ?? '').trim()
-  const answers = (Array.isArray(q.answers) ? q.answers : [])
-    .map((a) => ({ label: String(a?.label ?? '').trim(), grams: typeof a?.grams === 'number' && Number.isFinite(a.grams) && a.grams >= 0 ? Math.round(a.grams * calibration) : -1 }))
-    .filter((a) => a.label && a.grams >= 0)
-  if (!text || answers.length < 2 || answers.length > 4) return undefined
-  const likely = Number.isInteger(q.likely_answer) && q.likely_answer >= 0 && q.likely_answer < answers.length ? q.likely_answer : 0
-  return { item: q.item, text: text.slice(0, 200), answers: answers.map((a) => ({ ...a, label: a.label.slice(0, 60) })), likely }
-}
-
 export function photoResultFromModel(
-  parsed: { name?: string; items?: ModelItem[]; confidence?: string; notes?: string; question?: ModelQuestion | null },
+  parsed: { name?: string; items?: ModelItem[]; confidence?: string; notes?: string },
   calibration: number,
 ) {
   const items: PhotoItem[] = (parsed.items ?? []).map((i) => {
@@ -314,6 +255,5 @@ export function photoResultFromModel(
     source: 'claude' as const,
     confidence: confidence as 'high' | 'medium' | 'low',
     notes: parsed.notes || undefined,
-    question: cleanQuestion(parsed.question, items.length, calibration),
   }
 }
