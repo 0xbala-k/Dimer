@@ -21,6 +21,15 @@ export interface FoodResult {
   /** Total weight of the items, on photo results. */
   grams?: number
   ingredients: Ingredient[]
+  /** Photo results only: an optional factual question whose answer sets one item's grams. */
+  question?: {
+    /** Index into ingredients. */
+    item: number
+    text: string
+    answers: { label: string; grams: number }[]
+    /** Index of the answer the model thinks most likely. */
+    likely: number
+  }
   source: 'claude' | 'openfoodfacts' | 'spoonacular'
   confidence?: 'high' | 'medium' | 'low'
   notes?: string

@@ -64,6 +64,9 @@ export function ConfirmFoodCard({ result, inputMethod, onSaved, onRetake, onSave
   // Photo results come itemized with weights: those items are edited one by
   // one and the totals follow them. Other results have no items to edit.
   const [items, setItems] = useState<EditableItem[] | null>(() => itemsFromResult(result))
+  // An optional follow-up question; answering it sets one item's grams.
+  const question = items && result.question && result.question.item < items.length ? result.question : null
+  const [answer, setAnswer] = useState<number | null>(null)
   const [saving, setSaving] = useState(false)
   const [mealState, setMealState] = useState<'idle' | 'saving' | 'saved'>('idle')
 
@@ -74,11 +77,18 @@ export function ConfirmFoodCard({ result, inputMethod, onSaved, onRetake, onSave
     : fields
   /** The result as returned, plus the items as the user left them (kept for checking estimates later). */
   const raw = (items
-    ? { ...result, edited_ingredients: items.map(itemValues) }
+    ? { ...result, edited_ingredients: items.map(itemValues), ...(question ? { question_answer: answer } : {}) }
     : result) as unknown as Record<string, unknown>
 
   function editItem(index: number, change: (item: EditableItem) => EditableItem) {
     setItems((list) => list && list.map((item, i) => (i === index ? change(item) : item)))
+  }
+
+  function chooseAnswer(index: number) {
+    if (!question) return
+    const grams = question.answers[index].grams
+    editItem(question.item, (it) => setItemGrams(it, grams))
+    setAnswer(index)
   }
 
   async function handleSaveMeal() {
@@ -193,6 +203,26 @@ export function ConfirmFoodCard({ result, inputMethod, onSaved, onRetake, onSave
           ))}
         </View>
       </GlassCard>
+
+      {question && (
+        <GlassCard style={s.questionCard}>
+          <Text style={s.questionText}>{question.text}</Text>
+          <View style={s.answerRow}>
+            {question.answers.map((a, i) => (
+              <Pressable
+                key={i}
+                style={({ pressed }) => [s.answerBtn, answer === i && s.answerBtnOn, pressed && { opacity: 0.7 }]}
+                onPress={() => chooseAnswer(i)}
+                accessibilityRole="button"
+                accessibilityState={{ selected: answer === i }}
+                accessibilityLabel={`${a.label}, sets ${items![question.item].name} to ${a.grams} grams`}
+              >
+                <Text style={[s.answerText, answer === i && s.answerTextOn]}>{a.label}</Text>
+              </Pressable>
+            ))}
+          </View>
+        </GlassCard>
+      )}
 
       {items ? (
         <GlassCard>
@@ -312,6 +342,13 @@ const s = StyleSheet.create({
   servingButtons: { flexDirection: 'row', gap: 6 },
   servingBtn: { width: 36, height: 36, borderRadius: radii.sm, backgroundColor: `${colors.primary}10`, borderWidth: 1, borderColor: colors.cardBorder, alignItems: 'center', justifyContent: 'center' },
   servingBtnText: { fontFamily: fonts.mono, fontSize: 11, color: colors.primary },
+  questionCard: { gap: 10, borderColor: `${colors.primary}30` },
+  questionText: { fontFamily: fonts.bodyMedium, fontSize: 14, color: colors.text, lineHeight: 20 },
+  answerRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  answerBtn: { paddingVertical: 9, paddingHorizontal: 14, borderRadius: radii.md, borderWidth: 1, borderColor: colors.cardBorder, backgroundColor: `${colors.primary}08` },
+  answerBtnOn: { backgroundColor: colors.primary, borderColor: colors.primary },
+  answerText: { fontFamily: fonts.labelSemiBold, fontSize: 12, color: colors.primary },
+  answerTextOn: { color: colors.bg },
   itemRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8, borderTopWidth: 1, borderTopColor: colors.cardBorder, marginTop: 4 },
   itemNameCol: { flex: 1, minWidth: 0, gap: 2 },
   itemName: { fontFamily: fonts.body, fontSize: 13, color: colors.text },
