@@ -10,7 +10,8 @@
 // A suffix after a dot names a separate run of the same setup, e.g. "named.r2" for a
 // repeat, or "named.fable" together with EVAL_MODEL / EVAL_EFFORT to try another model
 // or effort without changing logic.ts (EVAL_MODEL=claude-fable-5-2 EVAL_EFFORT=high), or
-// EVAL_SYSTEM_FILE=path to try a different system prompt.
+// EVAL_SYSTEM_FILE=path to try a different system prompt. EVAL_SIDE=1 also sends the dish's
+// side-angle frame (.data/side/<id>.jpg, from fetch-side.sh) as a second photo of the meal.
 //
 // For named/unnamed the raw model output is saved, so score.mjs can apply any
 // PORTION_CALIBRATION without calling the model again. Re-running resumes.
@@ -27,7 +28,9 @@ const outFile = `${dir}.data/results/${setup}-${split}.json`
 const results = fs.existsSync(outFile) ? JSON.parse(fs.readFileSync(outFile)) : {}
 
 async function viaClaude(img, dish) {
-  const body = buildPhotoRequest([img], base === 'named' ? { dishName: dish.name } : {})
+  const side = `${dir}.data/side/${dish.id}.jpg`
+  const images = process.env.EVAL_SIDE && fs.existsSync(side) ? [img, fs.readFileSync(side).toString('base64')] : [img]
+  const body = buildPhotoRequest(images, base === 'named' ? { dishName: dish.name } : {})
   if (process.env.EVAL_MODEL) body.model = process.env.EVAL_MODEL
   if (process.env.EVAL_EFFORT) body.output_config = { ...body.output_config, effort: process.env.EVAL_EFFORT }
   if (process.env.EVAL_SYSTEM_FILE) body.system = fs.readFileSync(process.env.EVAL_SYSTEM_FILE, 'utf8')
