@@ -177,33 +177,39 @@ describe('portionCalibration', () => {
 describe('portion question', () => {
   const it_ = (name: string, grams: number, calories: number, underOtherFood = false) => ({ name, grams, calories, underOtherFood })
 
-  it('asks about the starch or flagged item with the most kcal', () => {
-    const q = portionQuestion([it_('Chicken curry', 250, 400), it_('Basmati rice, cooked', 180, 234), it_('Naan', 85, 223, true)])
+  it('asks about the flagged item with the most kcal', () => {
+    const q = portionQuestion([it_('Chicken curry', 250, 400), it_('Basmati rice, cooked', 180, 234, true), it_('Naan', 85, 223)])
     expect(q).toMatchObject({ item: 1, text: 'About how much of the dish is Basmati rice, cooked?' })
-    expect(q?.answers.map((a) => a.label)).toEqual(['A little (about a quarter)', 'About half', 'Most of it', 'Not sure'])
+    expect(q?.answers.map((a) => a.label)).toEqual(['A little', 'About a third', 'About half or more', 'Not sure'])
   })
 
-  it('counts a flagged item even when it is not a starch', () => {
-    expect(portionQuestion([it_('Grilled chicken', 150, 250), it_('Curry sauce', 120, 200, true)])?.item).toBe(1)
+  it('does not ask about an unflagged starch', () => {
+    expect(portionQuestion([it_('Chicken curry', 250, 400), it_('Basmati rice, cooked', 180, 234)])).toBeUndefined()
   })
 
-  it('does not ask when the candidate is under 20% of the kcal, or there is no candidate', () => {
-    expect(portionQuestion([it_('Steak', 200, 500), it_('Brown rice', 40, 50)])).toBeUndefined()
-    expect(portionQuestion([it_('Steak', 200, 500), it_('Salad', 100, 150)])).toBeUndefined()
-  })
-
-  it('ignores starch words that are not a starch', () => {
-    expect(portionQuestion([it_('Salmon', 150, 300), it_('Rice vinegar dressing', 30, 100)])).toBeUndefined()
+  it('does not ask when the flagged item is under 25% of the kcal', () => {
+    expect(portionQuestion([it_('Steak', 200, 500), it_('Brown rice', 60, 160, true)])).toBeUndefined()
+    expect(portionQuestion([it_('Steak', 200, 500), it_('Brown rice', 80, 170, true)])?.item).toBe(1)
   })
 
   it('does not ask about a single-item meal', () => {
-    expect(portionQuestion([it_('Fried rice', 300, 500)])).toBeUndefined()
+    expect(portionQuestion([it_('Fried rice', 300, 500, true)])).toBeUndefined()
   })
 
-  it('sets the asked item to share s of the dish, keeping the others', () => {
-    expect(applyPortionAnswer([200, 100, 50], 1, 'half')).toEqual([200, Math.round(250 * PORTION_SHARES.half / (1 - PORTION_SHARES.half)), 50])
-    expect(applyPortionAnswer([200, 100, 50], 1, 'little')).toEqual([200, Math.round(250 * PORTION_SHARES.little / (1 - PORTION_SHARES.little)), 50])
+  it('moves the item halfway (geometrically) toward the share its answer implies', () => {
+    const implied = (250 * PORTION_SHARES.third) / (1 - PORTION_SHARES.third)
+    expect(applyPortionAnswer([200, 100, 50], 1, 'third')).toEqual([200, Math.round(Math.sqrt(100 * implied)), 50])
+    expect(applyPortionAnswer([200, 100, 50], 1, 'third', PORTION_SHARES, 1)).toEqual([200, Math.round(implied), 50])
     expect(applyPortionAnswer([200, 100, 50], 1, 'unsure')).toEqual([200, 100, 50])
+  })
+
+  it('limits a one-step wrong answer to under 1.7x', () => {
+    const steps = [['little', 'third'], ['third', 'half']] as const
+    for (const [lo, hi] of steps) {
+      const a = applyPortionAnswer([300, 60], 1, lo)[1]
+      const b = applyPortionAnswer([300, 60], 1, hi)[1]
+      expect(b / a).toBeLessThan(1.7)
+    }
   })
 
   it('comes through on the photo result', () => {

@@ -268,26 +268,31 @@ export function photoResultFromModel(
 // ── Portion question ────────────────────────────────────────────────────────
 //
 // At most one question per meal, asked by code (the model writes none), about
-// the item whose amount is hardest to see: one flagged under_other_food, or a
-// starch/grain. The answer sets that item's share of the dish's weight; the
-// other items keep their estimates.
+// the item the model flagged as partly hidden under other food (under_other_food)
+// that carries the most kcal. The answer moves that item halfway (geometrically)
+// toward the weight its share of the dish implies, so a wrong answer by one step
+// changes the item by at most ~1.7x; the other items keep their estimates.
 
 /** Share of the dish's weight each answer stands for. Fitted on the eval's dev split. */
-export const PORTION_SHARES = { little: 0.18, half: 0.47, most: 0.7 } as const
+export const PORTION_SHARES = { little: 0.13, third: 0.28, half: 0.53 } as const
 export type PortionAnswer = keyof typeof PORTION_SHARES | 'unsure'
+/** Answer keys from smallest to largest share; the eval's rough answerer steps along this. */
+export const PORTION_ORDER = ['little', 'third', 'half'] as const
 export const PORTION_ANSWERS: { key: PortionAnswer; label: string }[] = [
-  { key: 'little', label: 'A little (about a quarter)' },
-  { key: 'half', label: 'About half' },
-  { key: 'most', label: 'Most of it' },
+  { key: 'little', label: 'A little' },
+  { key: 'third', label: 'About a third' },
+  { key: 'half', label: 'About half or more' },
   { key: 'unsure', label: 'Not sure' },
 ]
+/** How far an answer moves the item, in log space: 0 = ignore it, 1 = take it as exact. */
+export const ANSWER_WEIGHT = 0.5
 /** Item names counted as starch or grain (by name; the model gives no category). */
 export const STARCH_GRAIN = /\b(rice|pasta|noodles?|spaghetti|macaroni|penne|quinoa|millet|couscous|bulgur|barley|farro|wheat ?berr(?:y|ies)|oats|oatmeal|grains?|potato(?:es)?|polenta|grits)\b/i
 /** Names that contain a starch word but aren't one (rice vinegar, oat milk). */
 export const NOT_STARCH = /\b(vinegar|wine|milk|syrup|flour)\b/i
-const isStarchGrain = (name: string) => STARCH_GRAIN.test(name) && !NOT_STARCH.test(name)
-/** Ask only when the item carries at least this share of the dish's calories. */
-export const MIN_QUESTION_KCAL_SHARE = 0.2
+export const isStarchGrain = (name: string) => STARCH_GRAIN.test(name) && !NOT_STARCH.test(name)
+/** Ask only when the flagged item carries at least this share of the dish's calories. */
+export const MIN_QUESTION_KCAL_SHARE = 0.25
 
 export interface PortionQuestion {
   item: number
@@ -300,7 +305,7 @@ export function portionQuestion(items: Pick<PhotoItem, 'name' | 'grams' | 'calor
   if (items.length < 2 || total <= 0) return undefined
   let best = -1
   items.forEach((it, i) => {
-    if (!(it.underOtherFood || isStarchGrain(it.name))) return
+    if (!it.underOtherFood) return
     if (best === -1 || it.calories > items[best].calories) best = i
   })
   if (best === -1 || items[best].calories / total < MIN_QUESTION_KCAL_SHARE) return undefined
@@ -310,14 +315,24 @@ export function portionQuestion(items: Pick<PhotoItem, 'name' | 'grams' | 'calor
 }
 
 /**
- * Weights after an answer: the asked item becomes share s of the dish, so its
- * grams are s / (1 - s) times the other items' total, which stay as estimated.
- * "Not sure" (or an unusable answer) changes nothing.
+ * Weights after an answer. The answer's share s implies the item weighs
+ * s / (1 - s) times the other items' total (which stay as estimated); the item
+ * moves ANSWER_WEIGHT of the way there in log space. "Not sure" (or an
+ * unusable answer) changes nothing.
  */
-export function applyPortionAnswer(grams: number[], item: number, answer: PortionAnswer, shares: Record<string, number> = PORTION_SHARES): number[] {
+export function applyPortionAnswer(
+  grams: number[],
+  item: number,
+  answer: PortionAnswer,
+  shares: Record<string, number> = PORTION_SHARES,
+  weight = ANSWER_WEIGHT,
+): number[] {
   const s = answer === 'unsure' ? undefined : shares[answer]
   if (s === undefined || !(s > 0 && s < 1) || item < 0 || item >= grams.length) return [...grams]
   const others = grams.reduce((a, g, i) => (i === item ? a : a + g), 0)
   if (others <= 0) return [...grams]
-  return grams.map((g, i) => (i === item ? Math.round((others * s) / (1 - s)) : g))
+  const implied = (others * s) / (1 - s)
+  const current = grams[item]
+  const next = current > 0 ? Math.exp(weight * Math.log(implied) + (1 - weight) * Math.log(current)) : implied * weight
+  return grams.map((g, i) => (i === item ? Math.round(next) : g))
 }

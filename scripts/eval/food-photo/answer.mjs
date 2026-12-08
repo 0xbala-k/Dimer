@@ -4,15 +4,15 @@
 //   node scripts/eval/food-photo/answer.mjs <setup> dev fit             # median true share per answer → PORTION_SHARES
 //
 // The question comes from logic.ts (portionQuestion): at most one per dish, about the
-// flagged or starch/grain item with the most kcal. Answerers pick from the weighed truth:
+// flagged item with the most kcal. Answerers pick from the weighed truth:
 //   exact  the answer whose share band holds the item's true share of the dish's weight
-//          (cut-offs halfway between the starting shares 0.25 / 0.5 / 0.7: 0.375 and 0.6)
+//          (cut-offs halfway between neighbouring PORTION_SHARES)
 //   rough  the same, but for a fixed 1 in 3 dishes (by a hash of the dish id) a neighbouring answer
 // "Not sure" is never picked here. Answered runs are written as <setup>.ans-exact / .ans-rough
 // so score.mjs / analyze.mjs / compare.mjs can score them too.
 import fs from 'node:fs'
 import { createHash } from 'node:crypto'
-import { photoResultFromModel, portionQuestion, applyPortionAnswer, PORTION_SHARES, PORTION_CALIBRATION } from '../../../supabase/functions/food-analyze/logic.ts'
+import { photoResultFromModel, applyPortionAnswer, PORTION_SHARES, PORTION_ORDER, PORTION_CALIBRATION } from '../../../supabase/functions/food-analyze/logic.ts'
 
 const dir = new URL('.', import.meta.url).pathname
 const [setup, split = 'test', mode = 'report'] = process.argv.slice(2)
@@ -24,12 +24,18 @@ const mean = (x) => x.reduce((a, b) => a + b, 0) / x.length
 const median = (x) => { const s = [...x].sort((a, b) => a - b); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2 }
 const ape = (p, t) => Math.abs(p - t) / t
 
-const exactAnswer = (share) => (share < 0.375 ? 'little' : share < 0.6 ? 'half' : 'most')
+// Cut-offs between answers: halfway between the v3 starting shares (0.15 / 0.30 / 0.50), frozen
+// so that refitting PORTION_SHARES never moves the simulated answerer's bands.
+const START_SHARES = { little: 0.15, third: 0.3, half: 0.5 }
+const CUTS = PORTION_ORDER.slice(1).map((k, i) => (START_SHARES[PORTION_ORDER[i]] + START_SHARES[k]) / 2)
+const exactAnswer = (share) => PORTION_ORDER[CUTS.filter((c) => share >= c).length]
 function roughAnswer(id, exact) {
   const h = createHash('sha1').update(id).digest()
   if (h[0] % 3 !== 0) return exact
-  if (exact === 'little' || exact === 'most') return 'half'
-  return h[1] % 2 ? 'little' : 'most'
+  const i = PORTION_ORDER.indexOf(exact)
+  if (i === 0) return PORTION_ORDER[1]
+  if (i === PORTION_ORDER.length - 1) return PORTION_ORDER[i - 1]
+  return PORTION_ORDER[h[1] % 2 ? i - 1 : i + 1]
 }
 
 // Every dish with its question (if any) and the asked item's true weight.
@@ -46,7 +52,8 @@ for (const d of dishes) {
 const asked = rows.filter((x) => x.q)
 
 if (mode === 'fit') {
-  for (const a of ['little', 'half', 'most']) {
+  console.log(`cut-offs ${CUTS.map((c) => c.toFixed(3)).join(' / ')}`)
+  for (const a of PORTION_ORDER) {
     const s = asked.filter((x) => exactAnswer(x.share) === a).map((x) => x.share)
     console.log(`${a.padEnd(7)} n=${String(s.length).padStart(2)}  median true share ${s.length ? median(s).toFixed(3) : '–'}   (current ${PORTION_SHARES[a]})`)
   }
@@ -61,7 +68,7 @@ function answered(x, answer, shares) {
 // Leave-one-out shares: fitted on every other asked dish, so a dish never scores with its own truth.
 function looShares(x) {
   const out = {}
-  for (const a of ['little', 'half', 'most']) {
+  for (const a of PORTION_ORDER) {
     const s = asked.filter((y) => y !== x && exactAnswer(y.share) === a).map((y) => y.share)
     out[a] = s.length ? median(s) : PORTION_SHARES[a]
   }
@@ -76,7 +83,7 @@ const variants = {
   'rough, leave-one-out': (x) => answered(x, roughAnswer(x.d.id, exactAnswer(x.share)), looShares(x)),
 }
 
-const pct = (v) => `${(v * 100).toFixed(0)}%`
+const pct = (v) => `${(v * 100).toFixed(process.env.DECIMALS ? 2 : 0)}%`
 console.log(`${setup} · ${split} · ${rows.length} dishes · question asked on ${asked.length} (${pct(asked.length / rows.length)}) · shares ${JSON.stringify(PORTION_SHARES)}`)
 const itemRows = asked.filter((x) => x.trueItem > 0)
 console.log(`asked item has a weighed match on ${itemRows.length}/${asked.length} asked dishes\n`)
