@@ -85,6 +85,8 @@ Estimate each item's weight in grams, as served:
 3. Sanity-check against standard servings: 1 cup cooked rice 160 g; cooked chicken breast 120-170 g; burger patty (quarter-pound raw) 85-95 g cooked; slice of a 14" pizza 100-110 g; medium fries 115 g; slice of bread 30-40 g; large egg 50 g; restaurant pasta 250-350 g cooked; a side salad 60-100 g. Use the dish name to choose between restaurant and home-style servings. When what you see and the standard serving disagree, go with what you see.
 4. Visual estimates usually come out too high: food looks bigger than it is, and plates are often smaller than they look. Estimate the amount that is actually on the plate, not a generous serving.
 
+Set "under_other_food" to true for an item when part of it is hidden under or spread beneath another item (rice under curry, sauce pooled below meat), so its amount can't be fully seen.
+
 Give one weight per item, your single best estimate in whole grams. For each item also give nutrition per 100 g as served (cooked values for cooked food), from standard references such as USDA, with kcal consistent with the macros (protein 4, carbs 4, fat 9 kcal/g).
 
 If the photos show no food, return an empty items list and say so in notes.`
@@ -101,7 +103,7 @@ export const PHOTO_SCHEMA = {
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['name', 'portion_basis', 'grams', 'kcal_per_100g', 'protein_per_100g', 'carbs_per_100g', 'fat_per_100g', 'fiber_per_100g', 'visibility'],
+        required: ['name', 'portion_basis', 'grams', 'kcal_per_100g', 'protein_per_100g', 'carbs_per_100g', 'fat_per_100g', 'fiber_per_100g', 'visibility', 'under_other_food'],
         properties: {
           name: { type: 'string' },
           portion_basis: { type: 'string', description: 'brief: size against the reference object, thickness, density, e.g. "12x8 cm, ~1.5 cm thick, 0.8 g/ml"' },
@@ -112,6 +114,7 @@ export const PHOTO_SCHEMA = {
           fat_per_100g: num,
           fiber_per_100g: num,
           visibility: { type: 'string', enum: ['visible', 'assumed'] },
+          under_other_food: { type: 'boolean', description: 'part of this item is hidden under or spread beneath another item' },
         },
       },
     },
@@ -182,6 +185,7 @@ export interface ModelItem {
   fat_per_100g: number
   fiber_per_100g: number
   visibility: 'visible' | 'assumed'
+  under_other_food?: boolean
 }
 
 export interface PhotoItem {
@@ -193,6 +197,7 @@ export interface PhotoItem {
   fats: number
   fiber: number
   visibility: 'visible' | 'assumed'
+  underOtherFood: boolean
 }
 
 const r1 = (x: number) => Math.round(x * 10) / 10
@@ -238,6 +243,7 @@ export function photoResultFromModel(
       fats: r1(per(v.fat)),
       fiber: r1(per(v.fiber)),
       visibility: i.visibility === 'assumed' ? 'assumed' : 'visible',
+      underOtherFood: i.under_other_food === true,
     }
   })
   const sum = (k: 'grams' | 'calories' | 'protein' | 'carbs' | 'fats' | 'fiber') =>
@@ -255,5 +261,63 @@ export function photoResultFromModel(
     source: 'claude' as const,
     confidence: confidence as 'high' | 'medium' | 'low',
     notes: parsed.notes || undefined,
+    question: portionQuestion(items),
   }
+}
+
+// ── Portion question ────────────────────────────────────────────────────────
+//
+// At most one question per meal, asked by code (the model writes none), about
+// the item whose amount is hardest to see: one flagged under_other_food, or a
+// starch/grain. The answer sets that item's share of the dish's weight; the
+// other items keep their estimates.
+
+/** Share of the dish's weight each answer stands for. Fitted on the eval's dev split. */
+export const PORTION_SHARES = { little: 0.18, half: 0.47, most: 0.7 } as const
+export type PortionAnswer = keyof typeof PORTION_SHARES | 'unsure'
+export const PORTION_ANSWERS: { key: PortionAnswer; label: string }[] = [
+  { key: 'little', label: 'A little (about a quarter)' },
+  { key: 'half', label: 'About half' },
+  { key: 'most', label: 'Most of it' },
+  { key: 'unsure', label: 'Not sure' },
+]
+/** Item names counted as starch or grain (by name; the model gives no category). */
+export const STARCH_GRAIN = /\b(rice|pasta|noodles?|spaghetti|macaroni|penne|quinoa|millet|couscous|bulgur|barley|farro|wheat ?berr(?:y|ies)|oats|oatmeal|grains?|potato(?:es)?|polenta|grits)\b/i
+/** Names that contain a starch word but aren't one (rice vinegar, oat milk). */
+export const NOT_STARCH = /\b(vinegar|wine|milk|syrup|flour)\b/i
+const isStarchGrain = (name: string) => STARCH_GRAIN.test(name) && !NOT_STARCH.test(name)
+/** Ask only when the item carries at least this share of the dish's calories. */
+export const MIN_QUESTION_KCAL_SHARE = 0.2
+
+export interface PortionQuestion {
+  item: number
+  text: string
+  answers: { key: PortionAnswer; label: string }[]
+}
+
+export function portionQuestion(items: Pick<PhotoItem, 'name' | 'grams' | 'calories' | 'underOtherFood'>[]): PortionQuestion | undefined {
+  const total = items.reduce((a, i) => a + i.calories, 0)
+  if (items.length < 2 || total <= 0) return undefined
+  let best = -1
+  items.forEach((it, i) => {
+    if (!(it.underOtherFood || isStarchGrain(it.name))) return
+    if (best === -1 || it.calories > items[best].calories) best = i
+  })
+  if (best === -1 || items[best].calories / total < MIN_QUESTION_KCAL_SHARE) return undefined
+  const others = items.reduce((a, it, i) => (i === best ? a : a + it.grams), 0)
+  if (others <= 0) return undefined
+  return { item: best, text: `About how much of the dish is ${items[best].name}?`, answers: PORTION_ANSWERS }
+}
+
+/**
+ * Weights after an answer: the asked item becomes share s of the dish, so its
+ * grams are s / (1 - s) times the other items' total, which stay as estimated.
+ * "Not sure" (or an unusable answer) changes nothing.
+ */
+export function applyPortionAnswer(grams: number[], item: number, answer: PortionAnswer, shares: Record<string, number> = PORTION_SHARES): number[] {
+  const s = answer === 'unsure' ? undefined : shares[answer]
+  if (s === undefined || !(s > 0 && s < 1) || item < 0 || item >= grams.length) return [...grams]
+  const others = grams.reduce((a, g, i) => (i === item ? a : a + g), 0)
+  if (others <= 0) return [...grams]
+  return grams.map((g, i) => (i === item ? Math.round((others * s) / (1 - s)) : g))
 }

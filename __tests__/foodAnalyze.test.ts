@@ -9,6 +9,9 @@ import {
   PHOTO_SCHEMA,
   MAX_IMAGES,
   MAX_DISH_NAME,
+  portionQuestion,
+  applyPortionAnswer,
+  PORTION_SHARES,
   type ModelItem,
 } from '../supabase/functions/food-analyze/logic'
 
@@ -128,8 +131,8 @@ describe('photoResultFromModel', () => {
       notes: 'oil unclear',
     }, 1)
     expect(r.ingredients).toEqual([
-      { name: 'rice', grams: 200, calories: 260, protein: 5.4, carbs: 56, fats: 0.6, fiber: 0.8, visibility: 'visible' },
-      { name: 'chicken', grams: 150, calories: 248, protein: 46.5, carbs: 0, fats: 5.4, fiber: 0, visibility: 'visible' },
+      { name: 'rice', grams: 200, calories: 260, protein: 5.4, carbs: 56, fats: 0.6, fiber: 0.8, visibility: 'visible', underOtherFood: false },
+      { name: 'chicken', grams: 150, calories: 248, protein: 46.5, carbs: 0, fats: 5.4, fiber: 0, visibility: 'visible', underOtherFood: false },
     ])
     expect(r).toMatchObject({ name: 'Chicken and rice', calories: 508, protein: 51.9, carbs: 56, fats: 6, fiber: 0.8, grams: 350, source: 'claude', confidence: 'medium', notes: 'oil unclear' })
   })
@@ -168,5 +171,45 @@ describe('portionCalibration', () => {
     expect(portionCalibration('ramen')).toBe(PORTION_CALIBRATION.withDishName)
     expect(portionCalibration(undefined)).toBe(PORTION_CALIBRATION.photoOnly)
     expect(portionCalibration('  ')).toBe(PORTION_CALIBRATION.photoOnly)
+  })
+})
+
+describe('portion question', () => {
+  const it_ = (name: string, grams: number, calories: number, underOtherFood = false) => ({ name, grams, calories, underOtherFood })
+
+  it('asks about the starch or flagged item with the most kcal', () => {
+    const q = portionQuestion([it_('Chicken curry', 250, 400), it_('Basmati rice, cooked', 180, 234), it_('Naan', 85, 223, true)])
+    expect(q).toMatchObject({ item: 1, text: 'About how much of the dish is Basmati rice, cooked?' })
+    expect(q?.answers.map((a) => a.label)).toEqual(['A little (about a quarter)', 'About half', 'Most of it', 'Not sure'])
+  })
+
+  it('counts a flagged item even when it is not a starch', () => {
+    expect(portionQuestion([it_('Grilled chicken', 150, 250), it_('Curry sauce', 120, 200, true)])?.item).toBe(1)
+  })
+
+  it('does not ask when the candidate is under 20% of the kcal, or there is no candidate', () => {
+    expect(portionQuestion([it_('Steak', 200, 500), it_('Brown rice', 40, 50)])).toBeUndefined()
+    expect(portionQuestion([it_('Steak', 200, 500), it_('Salad', 100, 150)])).toBeUndefined()
+  })
+
+  it('ignores starch words that are not a starch', () => {
+    expect(portionQuestion([it_('Salmon', 150, 300), it_('Rice vinegar dressing', 30, 100)])).toBeUndefined()
+  })
+
+  it('does not ask about a single-item meal', () => {
+    expect(portionQuestion([it_('Fried rice', 300, 500)])).toBeUndefined()
+  })
+
+  it('sets the asked item to share s of the dish, keeping the others', () => {
+    expect(applyPortionAnswer([200, 100, 50], 1, 'half')).toEqual([200, Math.round(250 * PORTION_SHARES.half / (1 - PORTION_SHARES.half)), 50])
+    expect(applyPortionAnswer([200, 100, 50], 1, 'little')).toEqual([200, Math.round(250 * PORTION_SHARES.little / (1 - PORTION_SHARES.little)), 50])
+    expect(applyPortionAnswer([200, 100, 50], 1, 'unsure')).toEqual([200, 100, 50])
+  })
+
+  it('comes through on the photo result', () => {
+    const m = (name: string, grams: number, kcal: number, under = false): ModelItem => ({ name, grams, kcal_per_100g: kcal, protein_per_100g: 5, carbs_per_100g: 20, fat_per_100g: 3, fiber_per_100g: 1, visibility: 'visible', under_other_food: under })
+    const r = photoResultFromModel({ name: 'curry', items: [m('Chicken curry', 250, 160), m('Rice', 180, 130, true)], confidence: 'medium', notes: '' }, 1)
+    expect(r.question?.item).toBe(1)
+    expect(r.ingredients[1].underOtherFood).toBe(true)
   })
 })

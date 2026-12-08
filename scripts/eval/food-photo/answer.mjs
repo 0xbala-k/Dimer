@@ -1,66 +1,102 @@
-// Simulates a person answering the follow-up question for each dish of a run.
+// Simulates answering the portion question and reports its effect, paired on one run.
 //
-//   node scripts/eval/food-photo/answer.mjs <setup> [dev|test]        — needs ANTHROPIC_API_KEY
+//   node scripts/eval/food-photo/answer.mjs <setup> [dev|test]          # report (needs match.mjs for the run)
+//   node scripts/eval/food-photo/answer.mjs <setup> dev fit             # median true share per answer → PORTION_SHARES
 //
-// For every dish whose result asks a question, a model plays the person who served the
-// meal: it sees the question, the offered answers and the weighed ingredients, and picks
-// the true answer. The run is copied to <setup>.answered-<split>.json with that item's
-// grams set to the chosen answer's grams (before calibration, like the rest of the raw
-// output), so score.mjs / analyze.mjs / compare.mjs can score it like any other run.
-// A real person answers less precisely than this, so treat the result as an upper bound.
+// The question comes from logic.ts (portionQuestion): at most one per dish, about the
+// flagged or starch/grain item with the most kcal. Answerers pick from the weighed truth:
+//   exact  the answer whose share band holds the item's true share of the dish's weight
+//          (cut-offs halfway between the starting shares 0.25 / 0.5 / 0.7: 0.375 and 0.6)
+//   rough  the same, but for a fixed 1 in 3 dishes (by a hash of the dish id) a neighbouring answer
+// "Not sure" is never picked here. Answered runs are written as <setup>.ans-exact / .ans-rough
+// so score.mjs / analyze.mjs / compare.mjs can score them too.
 import fs from 'node:fs'
+import { createHash } from 'node:crypto'
+import { photoResultFromModel, portionQuestion, applyPortionAnswer, PORTION_SHARES, PORTION_CALIBRATION } from '../../../supabase/functions/food-analyze/logic.ts'
 
 const dir = new URL('.', import.meta.url).pathname
-const [setup, split = 'test'] = process.argv.slice(2)
+const [setup, split = 'test', mode = 'report'] = process.argv.slice(2)
+const calibration = setup.split('.')[0] === 'unnamed' ? PORTION_CALIBRATION.photoOnly : PORTION_CALIBRATION.withDishName
 const dishes = JSON.parse(fs.readFileSync(dir + 'dishes.json')).filter((d) => d.split === split)
 const runs = JSON.parse(fs.readFileSync(`${dir}.data/results/${setup}-${split}.json`))
-fs.mkdirSync(dir + '.data/answers', { recursive: true })
-const cacheFile = `${dir}.data/answers/${setup}-${split}.json`
-const cache = fs.existsSync(cacheFile) ? JSON.parse(fs.readFileSync(cacheFile)) : {}
+const matches = JSON.parse(fs.readFileSync(`${dir}.data/matches/${setup}-${split}.json`))
+const mean = (x) => x.reduce((a, b) => a + b, 0) / x.length
+const median = (x) => { const s = [...x].sort((a, b) => a - b); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2 }
+const ape = (p, t) => Math.abs(p - t) / t
 
-const SCHEMA = { type: 'object', additionalProperties: false, required: ['answer'], properties: { answer: { type: 'integer' } } }
-
-async function pick(d, q, itemName) {
-  const prompt = `You served this meal and know exactly what is on the plate:
-${d.ingredients.map((g) => `- ${g.name}: ${g.grams} g`).join('\n')}
-
-A food-logging app asks about the item "${itemName}": ${q.text}
-Answers:
-${q.answers.map((a, i) => `${i}. ${a.label}`).join('\n')}
-
-Pick the answer that is true for this plate, as the person who served it would. Judge from what is on the plate, not from any gram figures. Reply with the answer's number.`
-  const r = await fetch('https://api.anthropic.com/v1/messages', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-api-key': process.env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
-    body: JSON.stringify({ model: 'claude-sonnet-5-5', max_tokens: 4000, output_config: { effort: 'low', format: { type: 'json_schema', schema: SCHEMA } }, messages: [{ role: 'user', content: prompt }] }),
-  })
-  const j = await r.json()
-  if (!r.ok || j.stop_reason !== 'end_turn') throw new Error(`${r.status} ${j.stop_reason} ${JSON.stringify(j.error ?? '')}`)
-  const a = JSON.parse(j.content.find((b) => b.type === 'text').text).answer
-  return Number.isInteger(a) && a >= 0 && a < q.answers.length ? a : q.likely_answer ?? 0
+const exactAnswer = (share) => (share < 0.375 ? 'little' : share < 0.6 ? 'half' : 'most')
+function roughAnswer(id, exact) {
+  const h = createHash('sha1').update(id).digest()
+  if (h[0] % 3 !== 0) return exact
+  if (exact === 'little' || exact === 'most') return 'half'
+  return h[1] % 2 ? 'little' : 'most'
 }
 
-const asked = dishes.filter((d) => {
-  const q = runs[d.id]?.raw?.question
-  return q && Number.isInteger(q.item) && q.item < runs[d.id].raw.items.length && q.answers?.length >= 2
-})
-let next = 0
-await Promise.all(Array.from({ length: 6 }, async () => {
-  while (next < asked.length) {
-    const d = asked[next++]
-    if (cache[d.id] != null) continue
-    const raw = runs[d.id].raw
-    try { cache[d.id] = await pick(d, raw.question, raw.items[raw.question.item].name) } catch (e) { console.error(d.id, String(e).slice(0, 200)) }
-    fs.writeFileSync(cacheFile, JSON.stringify(cache))
+// Every dish with its question (if any) and the asked item's true weight.
+const rows = []
+for (const d of dishes) {
+  const r = runs[d.id]
+  if (!r?.raw || !matches[d.id]) continue
+  const p0 = photoResultFromModel(r.raw, calibration)
+  const q = p0.question
+  let trueItem = null
+  if (q) trueItem = d.ingredients.filter((_, k) => matches[d.id].assign[k] === q.item).reduce((a, g) => a + g.grams, 0)
+  rows.push({ d, raw: r.raw, p0, q, trueItem, share: q ? trueItem / d.grams : null })
+}
+const asked = rows.filter((x) => x.q)
+
+if (mode === 'fit') {
+  for (const a of ['little', 'half', 'most']) {
+    const s = asked.filter((x) => exactAnswer(x.share) === a).map((x) => x.share)
+    console.log(`${a.padEnd(7)} n=${String(s.length).padStart(2)}  median true share ${s.length ? median(s).toFixed(3) : '–'}   (current ${PORTION_SHARES[a]})`)
   }
-}))
-
-const out = {}
-for (const [id, r] of Object.entries(runs)) {
-  if (!r.raw || cache[id] == null || !r.raw.question) { out[id] = r; continue }
-  const q = r.raw.question
-  const items = r.raw.items.map((it, i) => (i === q.item ? { ...it, grams: q.answers[cache[id]].grams } : it))
-  out[id] = { ...r, raw: { ...r.raw, items }, answered: cache[id] }
+  process.exit(0)
 }
-fs.writeFileSync(`${dir}.data/results/${setup}.answered-${split}.json`, JSON.stringify(out, null, 1))
-console.log(`${setup}-${split}: question asked for ${asked.length}/${dishes.length} dishes, answered ${asked.filter((d) => cache[d.id] != null).length}`)
+
+function answered(x, answer, shares) {
+  const grams = applyPortionAnswer(x.raw.items.map((i) => i.grams), x.q.item, answer, shares)
+  const raw = { ...x.raw, items: x.raw.items.map((it, i) => ({ ...it, grams: grams[i] })) }
+  return { raw, p: photoResultFromModel(raw, calibration) }
+}
+// Leave-one-out shares: fitted on every other asked dish, so a dish never scores with its own truth.
+function looShares(x) {
+  const out = {}
+  for (const a of ['little', 'half', 'most']) {
+    const s = asked.filter((y) => y !== x && exactAnswer(y.share) === a).map((y) => y.share)
+    out[a] = s.length ? median(s) : PORTION_SHARES[a]
+  }
+  return out
+}
+
+const variants = {
+  'no answer': (x) => ({ raw: x.raw, p: x.p0 }),
+  exact: (x) => answered(x, exactAnswer(x.share), PORTION_SHARES),
+  rough: (x) => answered(x, roughAnswer(x.d.id, exactAnswer(x.share)), PORTION_SHARES),
+  'exact, leave-one-out': (x) => answered(x, exactAnswer(x.share), looShares(x)),
+  'rough, leave-one-out': (x) => answered(x, roughAnswer(x.d.id, exactAnswer(x.share)), looShares(x)),
+}
+
+const pct = (v) => `${(v * 100).toFixed(0)}%`
+console.log(`${setup} · ${split} · ${rows.length} dishes · question asked on ${asked.length} (${pct(asked.length / rows.length)}) · shares ${JSON.stringify(PORTION_SHARES)}`)
+const itemRows = asked.filter((x) => x.trueItem > 0)
+console.log(`asked item has a weighed match on ${itemRows.length}/${asked.length} asked dishes\n`)
+console.log('answers'.padEnd(22) + 'asked-item g err'.padStart(18) + 'asked dish g err'.padStart(18) + 'asked dish kcal err'.padStart(21) + 'all-dish g err'.padStart(16))
+for (const [name, fn] of Object.entries(variants)) {
+  const out = new Map(rows.map((x) => [x, x.q ? fn(x) : { raw: x.raw, p: x.p0 }]))
+  const itemErr = mean(itemRows.map((x) => ape(out.get(x).p.ingredients[x.q.item].grams, x.trueItem)))
+  const askedG = mean(asked.map((x) => ape(out.get(x).p.grams, x.d.grams)))
+  const askedK = mean(asked.map((x) => ape(out.get(x).p.calories, x.d.calories)))
+  const allG = mean(rows.map((x) => ape(out.get(x).p.grams, x.d.grams)))
+  console.log(name.padEnd(22) + pct(itemErr).padStart(18) + pct(askedG).padStart(18) + pct(askedK).padStart(21) + pct(allG).padStart(16))
+  if (name === 'exact' || name === 'rough') {
+    const file = {}
+    for (const [id, r] of Object.entries(runs)) {
+      const x = rows.find((y) => y.d.id === id)
+      file[id] = x && x.q ? { ...r, raw: out.get(x).raw } : r
+    }
+    fs.writeFileSync(`${dir}.data/results/${setup}.ans-${name}-${split}.json`, JSON.stringify(file))
+  }
+}
+const dist = {}
+asked.forEach((x) => { const a = exactAnswer(x.share); dist[a] = (dist[a] ?? 0) + 1 })
+console.log(`\nexact answers: ${JSON.stringify(dist)}`)
