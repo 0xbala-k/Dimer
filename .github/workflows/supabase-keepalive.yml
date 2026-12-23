@@ -1,8 +1,14 @@
 # Keeps the free-tier Supabase project from auto-pausing.
 #
-# Supabase pauses free projects after about a week without database activity,
-# which takes down food logging and the whoop-proxy edge function (so Whoop
-# sign-in and data stop working too). This makes one tiny read every 3 days.
+# Supabase pauses free projects that get too little database activity over a
+# week, which takes down food logging and the edge functions (so Whoop sign-in
+# and data stop working too). Its docs say "a few user requests to the database
+# each day" is typically enough, without a guarantee, so this writes one row
+# (migration 005) and reads it back every 4 hours. Only a paid plan rules
+# pausing out.
+#
+# A failed run means the project is down or paused: a ping can't wake a paused
+# project, so restore it in the Supabase dashboard.
 #
 # Needs two repository secrets (Settings → Secrets and variables → Actions):
 #   SUPABASE_URL       same value as EXPO_PUBLIC_SUPABASE_URL
@@ -11,31 +17,20 @@ name: Supabase keep-alive
 
 on:
   schedule:
-    - cron: '17 15 */3 * *'
+    - cron: '17 */4 * * *'
   workflow_dispatch:
 
-permissions: {}
+permissions:
+  contents: read
 
 jobs:
   ping:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
-      - name: Query the database
+      - uses: actions/checkout@v4
+      - name: Write a row and read it back
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
-        run: |
-          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
-            echo "::error::Set the SUPABASE_URL and SUPABASE_ANON_KEY repository secrets."
-            exit 1
-          fi
-          status=$(curl -sS -o /dev/null -w '%{http_code}' \
-            -H "apikey: $SUPABASE_ANON_KEY" \
-            -H "Authorization: Bearer $SUPABASE_ANON_KEY" \
-            "$SUPABASE_URL/rest/v1/food_logs?select=id&limit=1")
-          echo "Supabase responded HTTP $status"
-          if [ "$status" -ge 400 ]; then
-            echo "::error::Supabase returned HTTP $status. The project may be paused; restore it in the dashboard."
-            exit 1
-          fi
+        run: scripts/keepalive.sh
