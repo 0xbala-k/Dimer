@@ -10,7 +10,7 @@ import type { FoodResult } from '../lib/types'
 import { localDateString } from '../lib/date'
 import { roundNutrition } from '../lib/nutrition'
 import { saveErrorMessage } from '../lib/saveError'
-import type { MealValues } from '../lib/savedMeals'
+import { parseAmount, type MealValues } from '../lib/savedMeals'
 import { itemsFromResult, itemValues, setItemCalories, setItemGrams, sumItems, type EditableItem } from '../lib/mealItems'
 
 // Exported for unit testing
@@ -38,6 +38,8 @@ interface Props {
   onSaveMeal?: (values: MealValues, source: Props['inputMethod'], raw: Record<string, unknown>) => Promise<void>
 }
 
+type NumberKey = 'calories' | 'protein' | 'carbs' | 'fats' | 'fiber'
+
 interface EditableFields {
   name: string
   calories: number
@@ -64,6 +66,9 @@ export function ConfirmFoodCard({ result, inputMethod, onSaved, onRetake, onSave
   // Photo results come itemized with weights: those items are edited one by
   // one and the totals follow them. Other results have no items to edit.
   const [items, setItems] = useState<EditableItem[] | null>(() => itemsFromResult(result))
+  // Text as typed in the number fields, kept until the field loses focus, so
+  // partial input like "1." or "" isn't rewritten to "1" or "0" mid-typing.
+  const [drafts, setDrafts] = useState<Partial<Record<NumberKey, string>>>({})
   const [saving, setSaving] = useState(false)
   const [mealState, setMealState] = useState<'idle' | 'saving' | 'saved'>('idle')
 
@@ -76,6 +81,17 @@ export function ConfirmFoodCard({ result, inputMethod, onSaved, onRetake, onSave
   const raw = (items
     ? { ...result, edited_ingredients: items.map(itemValues) }
     : result) as unknown as Record<string, unknown>
+
+  function numberInput(key: NumberKey) {
+    return {
+      value: drafts[key] ?? String(fields[key]),
+      onChangeText: (v: string) => {
+        setDrafts(d => ({ ...d, [key]: v }))
+        setFields(f => ({ ...f, [key]: parseAmount(v) }))
+      },
+      onBlur: () => setDrafts(({ [key]: _, ...rest }) => rest),
+    }
+  }
 
   function editItem(index: number, change: (item: EditableItem) => EditableItem) {
     setItems((list) => list && list.map((item, i) => (i === index ? change(item) : item)))
@@ -103,6 +119,7 @@ export function ConfirmFoodCard({ result, inputMethod, onSaved, onRetake, onSave
     const next = Math.max(10, servingGrams + delta)
     const scaled = scaleByServing(fields, next, servingGrams)
     setServingGrams(next)
+    setDrafts({})
     setFields(f => ({ ...f, ...scaled }))
   }
 
@@ -137,7 +154,7 @@ export function ConfirmFoodCard({ result, inputMethod, onSaved, onRetake, onSave
     }
   }
 
-  const MACRO_ITEMS: { key: keyof EditableFields; label: string; color: string }[] = [
+  const MACRO_ITEMS: { key: NumberKey; label: string; color: string }[] = [
     { key: 'protein', label: 'Protein', color: colors.protein },
     { key: 'carbs',   label: 'Carbs',   color: colors.carbs },
     { key: 'fats',    label: 'Fat',     color: colors.fat },
@@ -160,9 +177,8 @@ export function ConfirmFoodCard({ result, inputMethod, onSaved, onRetake, onSave
           ) : (
             <TextInput
               style={s.kcalInput}
-              value={String(fields.calories)}
+              {...numberInput('calories')}
               keyboardType="numeric"
-              onChangeText={(v) => setFields(f => ({ ...f, calories: Number(v) || 0 }))}
               placeholderTextColor={colors.textDim}
             />
           )}
@@ -182,9 +198,8 @@ export function ConfirmFoodCard({ result, inputMethod, onSaved, onRetake, onSave
               ) : (
                 <TextInput
                   style={[s.macroValue, { color }]}
-                  value={String(fields[key])}
+                  {...numberInput(key)}
                   keyboardType="decimal-pad"
-                  onChangeText={(v) => setFields(f => ({ ...f, [key]: Number(v) || 0 }))}
                   placeholderTextColor={colors.textDim}
                 />
               )}
