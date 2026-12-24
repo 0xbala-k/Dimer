@@ -11,7 +11,9 @@ import { linkWhoopAccount, LinkWhoopError } from '../lib/auth'
 import { syncCycles } from '../lib/cycleSync'
 
 const CLIENT_ID = process.env.EXPO_PUBLIC_WHOOP_CLIENT_ID!
-const WHOOP_SCOPES = ['offline', 'read:cycles', 'read:body_measurement', 'read:profile']
+// Every scope here must also be enabled for the app in Whoop's developer
+// dashboard: Whoop rejects the whole sign-in (invalid_scope) if one isn't.
+const WHOOP_SCOPES = ['offline', 'read:cycles', 'read:body_measurement', 'read:profile', 'read:recovery', 'read:sleep']
 
 export default function LoginScreen() {
   const redirectUri = AuthSession.makeRedirectUri({ scheme: 'dimer', path: 'auth/callback' })
@@ -116,7 +118,7 @@ export default function LoginScreen() {
         <View style={s.copy}>
           <Text style={s.heading}>Connect Your Whoop</Text>
           <Text style={s.body}>
-            Dimer reads your daily burn from Whoop so you always know exactly how much room you have to eat.
+            Dimer reads your daily burn from Whoop so you always know exactly how much room you have to eat, plus your sleep and recovery.
           </Text>
         </View>
 

@@ -2,6 +2,7 @@ import { storage } from './storage'
 import { supabase } from './supabase'
 import type { WhoopData } from './types'
 import { summarizeCycles, type CycleRecord } from './whoopCycles'
+import type { RecoveryRecord, SleepRecord } from './whoopBody'
 import { localDayBounds, withTimeout } from './date'
 
 export const DISCOVERY = {
@@ -49,6 +50,18 @@ export class WhoopAuthError extends Error {
   constructor(message = 'whoop_auth') {
     super(message)
     this.name = 'WhoopAuthError'
+  }
+}
+
+/**
+ * Thrown when Whoop refuses recovery or sleep. Usually the tokens predate the
+ * read:recovery / read:sleep scopes: cycles still work, and reconnecting Whoop
+ * grants the rest. Deliberately not a WhoopAuthError.
+ */
+export class WhoopScopeError extends Error {
+  constructor(message = 'whoop_scope') {
+    super(message)
+    this.name = 'WhoopScopeError'
   }
 }
 
@@ -148,13 +161,18 @@ export function getValidAccessToken(): Promise<string | null> {
   return _authCheckPromise
 }
 
-async function whoopGet(path: string): Promise<{ ok: boolean; status: number; data: any }> {
+async function whoopRequest(path: string): Promise<{ ok: boolean; status: number; data: any }> {
   const token = await getValidAccessToken()
   if (!token) throw new WhoopAuthError('no_token')
   const res = await whoopProxy({ action: 'api', path, access_token: token })
   if (!res) throw new Error('proxy_failed')
-  if (res.status === 401) throw new WhoopAuthError()
   return { ok: res.status >= 200 && res.status < 300, status: res.status, data: res.body }
+}
+
+async function whoopGet(path: string) {
+  const res = await whoopRequest(path)
+  if (res.status === 401) throw new WhoopAuthError()
+  return res
 }
 
 export async function fetchTodayWhoopData(): Promise<WhoopData> {
@@ -168,13 +186,32 @@ export async function fetchTodayWhoopData(): Promise<WhoopData> {
   return summarizeCycles(cycles)
 }
 
-export async function fetchCyclesPage(
-  startIso: string,
-  nextToken?: string,
-): Promise<{ records: CycleRecord[]; next_token?: string | null }> {
-  let path = `/cycle?start=${encodeURIComponent(startIso)}&limit=25`
-  if (nextToken) path += `&nextToken=${encodeURIComponent(nextToken)}`
-  const res = await whoopGet(path)
+type Page<T> = { records: T[]; next_token?: string | null }
+
+function pagePath(collection: string, startIso: string, nextToken?: string): string {
+  const path = `${collection}?start=${encodeURIComponent(startIso)}&limit=25`
+  return nextToken ? `${path}&nextToken=${encodeURIComponent(nextToken)}` : path
+}
+
+export async function fetchCyclesPage(startIso: string, nextToken?: string): Promise<Page<CycleRecord>> {
+  const res = await whoopGet(pagePath('/cycle', startIso, nextToken))
   if (!res.ok) throw new Error(`Whoop API error: ${res.status}`)
   return { records: res.data?.records ?? [], next_token: res.data?.next_token ?? null }
+}
+
+async function fetchScopedPage<T>(collection: string, startIso: string, nextToken?: string): Promise<Page<T>> {
+  const res = await whoopRequest(pagePath(collection, startIso, nextToken))
+  if (res.status === 401 || res.status === 403) throw new WhoopScopeError()
+  if (!res.ok) throw new Error(`Whoop API error: ${res.status}`)
+  return { records: res.data?.records ?? [], next_token: res.data?.next_token ?? null }
+}
+
+/** Needs the read:recovery scope. */
+export function fetchRecoveryPage(startIso: string, nextToken?: string): Promise<Page<RecoveryRecord>> {
+  return fetchScopedPage('/recovery', startIso, nextToken)
+}
+
+/** Needs the read:sleep scope. */
+export function fetchSleepPage(startIso: string, nextToken?: string): Promise<Page<SleepRecord>> {
+  return fetchScopedPage('/activity/sleep', startIso, nextToken)
 }

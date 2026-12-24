@@ -66,6 +66,38 @@ export interface WhoopCycleRow {
   updated_at?: string
 }
 
+export interface WhoopRecoveryRow {
+  user_id: string
+  cycle_id: number
+  sleep_id: string | null
+  score_state: WhoopCycleRow['score_state']
+  recovery_score: number | null
+  resting_heart_rate: number | null
+  hrv_rmssd_milli: number | null
+  spo2_percentage: number | null
+  skin_temp_celsius: number | null
+  updated_at?: string
+}
+
+export interface WhoopSleepRow {
+  user_id: string
+  sleep_id: string
+  cycle_id: number
+  start: string
+  end: string
+  tz_offset: string | null
+  nap: boolean
+  score_state: WhoopCycleRow['score_state']
+  sleep_performance_percentage: number | null
+  sleep_efficiency_percentage: number | null
+  sleep_consistency_percentage: number | null
+  respiratory_rate: number | null
+  in_bed_milli: number | null
+  asleep_milli: number | null
+  sleep_needed_milli: number | null
+  updated_at?: string
+}
+
 export interface MacroTotals {
   protein: number
   carbs: number
