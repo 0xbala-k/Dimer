@@ -2,7 +2,7 @@ jest.mock('../lib/supabase', () => ({ supabase: {} }))
 jest.mock('../lib/auth', () => ({ ensureUserRow: jest.fn() }))
 jest.mock('../lib/whoop', () => ({ fetchCyclesPage: jest.fn(), getValidAccessToken: jest.fn() }))
 
-import { syncFromIso, fetchAllCyclesSince, dedupeByCycleId } from '../lib/cycleSync'
+import { syncFromIso, fetchAllSince, dedupeByCycleId } from '../lib/cycleSync'
 import { toCycleRow } from '../lib/whoopCycles'
 
 const NOW = new Date('2026-07-14T12:00:00.000Z')
@@ -58,25 +58,25 @@ describe('syncFromIso', () => {
   })
 })
 
-describe('fetchAllCyclesSince', () => {
+describe('fetchAllSince', () => {
   it('follows tokens and concatenates', async () => {
     const fn = jest.fn()
       .mockResolvedValueOnce({ records: [{ id: 1 }], next_token: 'a' })
       .mockResolvedValueOnce({ records: [{ id: 2 }], next_token: 'b' })
       .mockResolvedValueOnce({ records: [{ id: 3 }], next_token: null })
-    const out = await fetchAllCyclesSince('s', fn)
+    const out = await fetchAllSince('s', fn)
     expect(fn).toHaveBeenCalledTimes(3)
     expect(fn).toHaveBeenNthCalledWith(2, 's', 'a')
-    expect(out.map((r) => r.id)).toEqual([1, 2, 3])
+    expect(out.map((r: any) => r.id)).toEqual([1, 2, 3])
   })
   it('stops at maxPages', async () => {
     const fn = jest.fn().mockResolvedValue({ records: [{ id: 1 }], next_token: 't' })
-    await fetchAllCyclesSince('s', fn, 5)
+    await fetchAllSince('s', fn, 5)
     expect(fn).toHaveBeenCalledTimes(5)
   })
   it('stops on an empty page', async () => {
     const fn = jest.fn().mockResolvedValue({ records: [], next_token: 't' })
-    await fetchAllCyclesSince('s', fn)
+    await fetchAllSince('s', fn)
     expect(fn).toHaveBeenCalledTimes(1)
   })
 })

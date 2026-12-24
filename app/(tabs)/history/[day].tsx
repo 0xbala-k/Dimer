@@ -4,6 +4,8 @@ import { router, useLocalSearchParams } from 'expo-router'
 import { GlassCard } from '../../../components/GlassCard'
 import { MacroBar } from '../../../components/MacroBar'
 import { FoodLogItem } from '../../../components/FoodLogItem'
+import { RecoverySleep } from '../../../components/RecoverySleep'
+import { useCycleBody } from '../../../hooks/useWhoopBody'
 import { useDay } from '../../../hooks/useHistory'
 import { amountText } from '../../../lib/historyFormat'
 import { colors, fonts, spacing } from '../../../lib/theme'
@@ -16,6 +18,7 @@ function parseLabel(label: string): Date {
 export default function DayScreen() {
   const { day: key } = useLocalSearchParams<{ day: string }>()
   const { day, loading, error } = useDay(String(key))
+  const body = useCycleBody(day?.cycle?.cycle_id ?? null)
 
   const back = (
     <Pressable onPress={() => (router.canGoBack() ? router.back() : router.replace('/history'))} hitSlop={12} accessibilityLabel="Back">
@@ -64,7 +67,9 @@ export default function DayScreen() {
         </Text>
         {strain != null && <Text style={s.strain}>STRAIN {strain.toFixed(1)}</Text>}
 
-        <GlassCard style={{ marginHorizontal: spacing.lg, marginVertical: spacing.md, gap: 8 }}>
+        <View style={{ height: spacing.md }} />
+        <RecoverySleep recovery={body.recovery} sleep={body.sleep} />
+        <GlassCard style={{ marginHorizontal: spacing.lg, marginBottom: spacing.md, gap: 8 }}>
           <Text style={s.sectionTitle}>MACROS</Text>
           <MacroBar label="Protein" grams={day.macros.protein} maxGrams={200} color={colors.protein} />
           <MacroBar label="Carbs" grams={day.macros.carbs} maxGrams={250} color={colors.carbs} />

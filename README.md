@@ -82,6 +82,24 @@ supabase secrets set WHOOP_CLIENT_ID=<your-whoop-client-id>
 supabase secrets set WHOOP_CLIENT_SECRET=<your-whoop-client-secret>
 ```
 
+#### Optional: daily sleep and recovery email
+
+`whoop-digest` emails one line per new day of Whoop sleep and recovery through
+[Resend](https://resend.com). Applying migration `007_whoop_digest.sql` starts
+the daily schedule, so set the secrets and deploy first (and change the project
+URL in the migration if this isn't the original project):
+
+```bash
+supabase secrets set RESEND_API_KEY=<key with "Sending access" only>
+supabase secrets set DIGEST_TO=<the address of your Resend account>
+supabase secrets set DIGEST_USER_ID=<your users.id>
+supabase functions deploy whoop-digest --no-verify-jwt
+```
+
+`--no-verify-jwt` is needed because the scheduler has no session; the function
+checks a random secret that the migration generates in Vault instead. To stop
+the emails, run `select cron.unschedule('whoop-digest');`.
+
 ### 4. Whoop OAuth redirect URI
 
 In your Whoop developer dashboard, add to **Allowed Redirect URIs**:
@@ -89,7 +107,9 @@ In your Whoop developer dashboard, add to **Allowed Redirect URIs**:
 - `dimer://auth/callback` — for production / dev builds
 - `exp://<your-local-ip>:8082/--/auth/callback` — for Expo Go (exact URI printed in Metro output on first button press)
 
-Enable scopes: `offline`, `read:cycles`, `read:body_measurement`
+Enable scopes: `offline`, `read:cycles`, `read:body_measurement`, `read:profile`,
+`read:recovery`, `read:sleep`. Whoop rejects the whole sign-in (`invalid_scope`)
+if the app requests one that isn't enabled.
 
 ### 5. Run
 

@@ -9,8 +9,10 @@ import { MacroBar } from '../../../components/MacroBar'
 import { WhoopBadge } from '../../../components/WhoopBadge'
 import { GlassCard } from '../../../components/GlassCard'
 import { AddFoodSheet } from '../../../components/AddFoodSheet'
+import { RecoverySleep } from '../../../components/RecoverySleep'
 import { useWhoopData } from '../../../hooks/useWhoopData'
 import { useTodayStart } from '../../../hooks/useTodayStart'
+import { useTodayBody } from '../../../hooks/useWhoopBody'
 import { useFoodLog } from '../../../hooks/useFoodLog'
 import { useDeficit } from '../../../hooks/useDeficit'
 import type { FoodLog } from '../../../lib/types'
@@ -28,6 +30,7 @@ export default function DashboardScreen() {
   const { data: whoopData, loading: whoopLoading, error: whoopError, needsReconnect, refetch: refetchWhoop } = whoop
   const { dayStart, label } = useTodayStart(whoop)
   const { logs, totalCalories, error: logError, refetch: refetchLogs } = useFoodLog(dayStart)
+  const body = useTodayBody(dayStart)
   const headerDate = parseLabel(label)
   const deficit = useDeficit(whoopData?.burned ?? 0, logs)
 
@@ -82,6 +85,20 @@ export default function DashboardScreen() {
             </View>
           </View>
         </View>
+
+        <RecoverySleep recovery={body.recovery} sleep={body.sleep} />
+        {/* Tokens from before the sleep/recovery scopes: calories still work, so ask quietly. */}
+        {body.needsReconnect && !needsReconnect && (
+          <GlassCard style={s.reconnectCard}>
+            <Text style={s.reconnectText}>Reconnect Whoop for sleep and recovery</Text>
+            <Pressable
+              style={({ pressed }) => [s.reconnectBtn, pressed && { opacity: 0.85 }]}
+              onPress={() => router.push('/login')}
+            >
+              <Text style={s.errorBtnText}>Reconnect</Text>
+            </Pressable>
+          </GlassCard>
+        )}
 
         <GlassCard style={{ marginHorizontal: spacing.lg, marginBottom: spacing.md, gap: 8 }}>
           <Text style={s.sectionTitle}>MACROS</Text>
@@ -150,6 +167,9 @@ const s = StyleSheet.create({
   errorText: { fontFamily: fonts.label, fontSize: 11, color: colors.text, opacity: 0.7 },
   errorBtn: { alignSelf: 'flex-start', marginTop: 4, paddingVertical: 6, paddingHorizontal: 12, borderRadius: 8, backgroundColor: colors.danger },
   errorBtnText: { fontFamily: fonts.labelSemiBold, fontSize: 11, color: colors.bg, letterSpacing: 0.5 },
+  reconnectCard: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginHorizontal: spacing.lg, marginBottom: spacing.md },
+  reconnectText: { flex: 1, fontFamily: fonts.label, fontSize: 12, color: colors.text },
+  reconnectBtn: { paddingVertical: 6, paddingHorizontal: 12, borderRadius: 8, backgroundColor: colors.primary },
   ringWrap: { alignItems: 'center', paddingBottom: spacing.lg },
   burnConsumed: { flexDirection: 'row', gap: 24, marginTop: spacing.sm },
   bcItem: { alignItems: 'center' },
